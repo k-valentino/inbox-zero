@@ -54,7 +54,7 @@ services `restart: always`; Docker handles reboots — no new systemd units.
 
 | Service | Image | Host binding |
 |---|---|---|
-| web | `ghcr.io/elie222/inbox-zero:1aab74dec` (pinned) | `127.0.0.1:3000` |
+| web | `ghcr.io/elie222/inbox-zero:1aab74d` (pinned; ghcr uses 7-char sha tags) | `127.0.0.1:3000` |
 | db | `postgres:16` | `127.0.0.1:5433` |
 | redis | `redis:7` | `127.0.0.1:6380` |
 | serverless-redis-http | `hiett/serverless-redis-http:latest` | `127.0.0.1:8079` |
@@ -165,7 +165,7 @@ shows Microsoft only (provider list is derived from configured credentials).
 cd /opt/inbox-zero && docker compose down -v
 rm -rf /opt/inbox-zero
 tailscale serve reset && tailscale funnel reset
-docker image rm ghcr.io/elie222/inbox-zero:1aab74dec postgres:16 redis:7 hiett/serverless-redis-http:latest
+docker image rm ghcr.io/elie222/inbox-zero:1aab74d postgres:16 redis:7 hiett/serverless-redis-http:latest
 ```
 
 Restores the server to its pre-deployment state; klaim services unaffected
