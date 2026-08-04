@@ -17,7 +17,23 @@
 - Image pinned to `ghcr.io/elie222/inbox-zero:1aab74d` — no `latest`, no `pull_policy: always`.
 - Secrets exist ONLY in `/Users/tino/code/inbox-zero/.env` (local, git-ignored) and `/opt/inbox-zero/.env` (server, mode 600). Never in git, never echoed to terminal output.
 - Server access: `ssh root@37.27.1.23` (key auth already works). App URL: `https://klaim-emails.tail4e09e.ts.net`. Webhook URL: `https://klaim-emails.tail4e09e.ts.net:8443`.
-- Two hard stops: Task 3 (owner confirms Entra app changes) and Task 6 (Karim performs OAuth login). Do not proceed past them without explicit human confirmation.
+- Entra app (Task 3) is **done** — registration, redirect URIs, delegated permissions and tenant-wide admin consent are all in place. The one owner action left there is creating the client secret (Task 3 Step 5), which blocks Task 2.
+- One hard stop remains: Task 6 (Karim performs OAuth login). Do not proceed past it without explicit human confirmation.
+
+## Execution deviations (2026-08-04)
+
+- **Image re-pinned to `d9fed12`** (commit before upstream HEAD). The `1aab74d`
+  image 500s every request: its file-tracing pruned `meriyah/dist/meriyah.mjs`
+  but kept only the CJS build, and `@sentry/nextjs` (loaded unconditionally by
+  `instrumentation.ts`) imports meriyah as ESM via its `exports` map →
+  instrumentation hook throws (upstream issue elie222/inbox-zero#3150, open).
+  No prisma/migration delta between the two commits. Re-pin when upstream fixes.
+- **Three Google env vars added** with the literal value `skipped`:
+  `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_PUBSUB_TOPIC_NAME`.
+  `env.ts` requires them as non-empty strings even in a Microsoft-only deploy;
+  `"skipped"` is the app's sanctioned not-configured marker (setup CLI writes
+  it; `isConfiguredValue()` filters it), so the Google login button stays
+  hidden. Remote `.env` is now 23 lines, not 20.
 
 ---
 
@@ -182,9 +198,9 @@ MICROSOFT_WEBHOOK_CLIENT_STATE=<generated>
 UPSTASH_REDIS_TOKEN=<generated>
 
 # --- owner-supplied (from local inbox-zero/.env) ---
-MICROSOFT_CLIENT_ID=<from local .env>
+MICROSOFT_CLIENT_ID=86881c32-7e87-4c80-8a1e-b74cc1eae1e4
 MICROSOFT_CLIENT_SECRET=<from local .env>
-MICROSOFT_TENANT_ID=<from local .env; empty means "common">
+MICROSOFT_TENANT_ID=04a3ada4-ec86-4be8-8c5b-02e8142966fc
 LLM_API_KEY=<from local .env GEMINI_API_KEY>
 
 # --- fixed config ---
@@ -222,12 +238,14 @@ git commit -m "feat: add klaim server deploy bundle"
 - [ ] **Step 1: Precondition — owner credentials present locally.** Run:
 
 ```bash
-for k in MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET GEMINI_API_KEY; do
+for k in MICROSOFT_CLIENT_SECRET GEMINI_API_KEY; do
   grep -q "^$k=." /Users/tino/code/inbox-zero/.env || echo "MISSING: $k"
 done
 ```
 
-Expected: no output. **If anything prints MISSING: STOP. Ask the owner to add those keys to `/Users/tino/code/inbox-zero/.env`, then re-run.** (`MICROSOFT_TENANT_ID` may be absent/empty — that means multi-tenant "common".)
+Expected: no output. **If anything prints MISSING: STOP. Ask the owner to add those keys to `/Users/tino/code/inbox-zero/.env`, then re-run.**
+
+Client ID and tenant ID are non-secret and hard-coded below (Task 3 created the app). Only the client secret comes from the local `.env`. The tenant ID must be the GUID, never empty: the app is single-tenant, and `env.ts` types `MICROSOFT_TENANT_ID` as `z.string().optional().default("common")` — an empty string is a valid string, so the `"common"` default would NOT kick in and the value would stay `""`.
 
 - [ ] **Step 2: Create the server directory and copy the compose file**
 
@@ -252,9 +270,9 @@ API_KEY_SALT=$(openssl rand -hex 32)
 CRON_SECRET=$(openssl rand -hex 32)
 MICROSOFT_WEBHOOK_CLIENT_STATE=$(openssl rand -hex 32)
 UPSTASH_REDIS_TOKEN=$(openssl rand -hex 32)
-MICROSOFT_CLIENT_ID=${MICROSOFT_CLIENT_ID}
+MICROSOFT_CLIENT_ID=86881c32-7e87-4c80-8a1e-b74cc1eae1e4
 MICROSOFT_CLIENT_SECRET=${MICROSOFT_CLIENT_SECRET}
-MICROSOFT_TENANT_ID=${MICROSOFT_TENANT_ID:-}
+MICROSOFT_TENANT_ID=04a3ada4-ec86-4be8-8c5b-02e8142966fc
 LLM_API_KEY=${GEMINI_API_KEY}
 DEFAULT_LLMS=google:gemini-3.1-pro-preview
 ECONOMY_LLMS=google:gemini-3.5-flash-lite
@@ -274,25 +292,29 @@ Expected: `600 root`; then `0` or `1` empty values (only `MICROSOFT_TENANT_ID=` 
 
 ---
 
-### Task 3: Entra app configuration — **HARD STOP (owner action)**
+### Task 3: Entra app configuration
 
 **Files:** none (Azure portal).
 
 **Interfaces:**
-- Produces: an Entra app whose redirect URI and delegated permissions let Task 6's login succeed.
+- Produces: an Entra app whose redirect URIs, delegated permissions and admin consent let Task 6's login succeed.
 
-- [ ] **Step 1: Send the owner these portal steps and STOP until they confirm done:**
+**Decision (changed from the design spec):** the spec assumed reusing "the existing Entra app". That app is `M365 Email Search Tool` (`9ec22b55-…`) — the *live inbox-sync daemon registration*. Reusing it would put both services behind one secret and one consent grant, so a rotation or revocation would take mailbox archiving down with Inbox Zero. A dedicated registration was created instead.
 
-> In https://portal.azure.com → Microsoft Entra ID → App registrations → your app:
-> 1. **Authentication** → Add a platform → **Web** (if not present) → add redirect URI, exactly:
->    `https://klaim-emails.tail4e09e.ts.net/api/auth/callback/microsoft`
-> 2. **API permissions** → ensure these **Delegated** Microsoft Graph permissions:
->    `openid`, `profile`, `email`, `User.Read`, `offline_access`, `Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`
->    (Skip Calendars.* — not used in this deployment.)
-> 3. **Certificates & secrets** → confirm the client secret you gave me is current (not expired).
-> 4. If the app is single-tenant, make sure `MICROSOFT_TENANT_ID` in the local `.env` is your tenant GUID; if multi-tenant/personal, leave it empty.
+- [x] **Step 1: App registration created** — `Inbox Zero (klaim-emails)`
+  - Application (client) ID: `86881c32-7e87-4c80-8a1e-b74cc1eae1e4`
+  - Directory (tenant) ID: `04a3ada4-ec86-4be8-8c5b-02e8142966fc` (KLAIM Technologies DMCC)
+  - Supported account types: **single tenant** ("My organization only")
 
-- [ ] **Step 2: On owner confirmation, mark this task complete.** No automated verification is possible; Task 6 is the real test.
+- [x] **Step 2: Web redirect URIs added**
+  - `https://klaim-emails.tail4e09e.ts.net/api/auth/callback/microsoft` — the better-auth social-provider callback (login).
+  - `https://klaim-emails.tail4e09e.ts.net/api/outlook/linking/callback` — used by `utils/outlook/client.ts` when linking an additional mailbox. Not needed for Karim's first login, but omitting it makes "add another account" fail later with a redirect-URI mismatch.
+
+- [x] **Step 3: Delegated Microsoft Graph permissions added** — exactly the 8 in `apps/web/utils/outlook/scopes.ts`: `openid`, `profile`, `email`, `User.Read`, `offline_access`, `Mail.ReadWrite`, `Mail.Send`, `MailboxSettings.ReadWrite`. (No `Calendars.*` / `Files.*` — those features are not used here. `Mail.Send` is only requested because the deploy sets `NEXT_PUBLIC_EMAIL_SEND_ENABLED=true`.)
+
+- [x] **Step 4: Admin consent granted tenant-wide.** *This step was missing from the original plan and is not optional here.* The tenant's user-consent policy is "Allow user consent for apps from verified publishers, for selected permissions", and only three permissions are classified low-impact (`User.Read`, `profile`, `email`). `offline_access`, `Mail.ReadWrite`, `Mail.Send` and `MailboxSettings.ReadWrite` are not, so Karim could not have self-consented — his login would have failed with "Need admin approval" (AADSTS65001). All 8 permissions now read "Granted for KLAIM Technologies DMCC".
+
+- [ ] **Step 5: OWNER ACTION — create the client secret.** Portal → the app → **Certificates & secrets** → **New client secret** → copy the **Value** (not the Secret ID; the value is shown only once) and add to `/Users/tino/code/inbox-zero/.env` as `MICROSOFT_CLIENT_SECRET=…`. Note the expiry date — when it lapses, Karim gets silently disconnected.
 
 ---
 
@@ -377,6 +399,12 @@ curl -s -o /dev/null -w "%{http_code}\n" --resolve "klaim-emails.tail4e09e.ts.ne
 ```
 
 Expected: an HTTP status from the app (`200`, `400`, `401`, or `405` are all fine) — NOT a connection error/timeout. This proves Microsoft Graph can reach the endpoint. If `dig` returns nothing, funnel DNS hasn't propagated — wait ~2 minutes and retry.
+
+(`405` is the likely status: `app/api/outlook/webhook/route.ts` exports only `POST`, and the curl above is a GET. Graph's own validation is a POST carrying `?validationToken=`, which the route answers with the decoded token as `text/plain` — matching what Graph requires: HTTP 200, `text/plain`, plain-text body, within 10 s.)
+
+**Two documented ways this endpoint can fail Graph validation even while reachable:**
+- **TLS 1.2.** Graph's outbound webhook-validation service negotiates TLS 1.2 and does not reliably negotiate TLS 1.3; endpoints that reject TLS 1.2 fail validation before the request ever reaches the app (Microsoft Q&A, accepted answer — not in the main docs). Tailscale's funnel ingress terminates TLS and accepts 1.2, so this should be fine; if subscription creation fails with a TLS error, check here first.
+- **Non-443 port.** Graph's docs require only "publicly accessible, HTTPS-secured" and impose no documented port restriction, so `:8443` (one of Funnel's three allowed ports) should be accepted — but this is absence-of-prohibition, not a positive guarantee. If subscriptions fail to create with a notificationUrl error while the curl above succeeds, the port is the prime suspect; the fallback is moving the app off 443 so the webhook can own the standard port.
 
 - [ ] **Step 5: Verify a non-webhook path is NOT publicly exposed**
 

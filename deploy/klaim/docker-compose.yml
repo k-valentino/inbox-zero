@@ -42,7 +42,10 @@ services:
       - inbox-zero-network
 
   web:
-    image: ghcr.io/elie222/inbox-zero:1aab74d
+    # Pinned to d9fed12 (one before upstream HEAD 1aab74d): the 1aab74d image ships a
+    # broken Sentry dependency chain (missing meriyah.mjs, upstream issue #3150) that
+    # 500s every request. No migration delta between the two. Re-pin when fixed upstream.
+    image: ghcr.io/elie222/inbox-zero:d9fed12
     restart: always
     env_file:
       - path: .env
