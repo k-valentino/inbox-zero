@@ -1,8 +1,18 @@
 name: inbox-zero
+
+# Bounded container logs: the disk is shared with the klaim EML archive and
+# already >90% full; webhook traffic makes the web log grow fast.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:16
     restart: always
+    logging: *default-logging
     environment:
       - POSTGRES_USER=postgres
       - POSTGRES_DB=inboxzero
@@ -22,6 +32,7 @@ services:
   redis:
     image: redis:7
     restart: always
+    logging: *default-logging
     volumes:
       - redis-data:/data
     ports:
@@ -32,6 +43,7 @@ services:
   serverless-redis-http:
     image: hiett/serverless-redis-http:latest
     restart: always
+    logging: *default-logging
     environment:
       SRH_MODE: env
       SRH_TOKEN: ${UPSTASH_REDIS_TOKEN}
@@ -47,6 +59,7 @@ services:
     # 500s every request. No migration delta between the two. Re-pin when fixed upstream.
     image: ghcr.io/elie222/inbox-zero:d9fed12
     restart: always
+    logging: *default-logging
     env_file:
       - path: .env
         required: false
@@ -68,6 +81,7 @@ services:
   cron:
     image: alpine:latest
     restart: always
+    logging: *default-logging
     env_file:
       - path: .env
         required: false
