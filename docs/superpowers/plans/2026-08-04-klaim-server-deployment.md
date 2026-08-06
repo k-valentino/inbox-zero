@@ -173,7 +173,7 @@ networks:
   inbox-zero-network:
 ```
 
-(Deliberate differences from the repo's root `docker-compose.yml`: pinned tag instead of `latest`+`pull_policy: always`; separate `pg-data`/`redis-data` volumes instead of one shared volume; no `worker` service because `QUEUE_BACKEND=internal`; no meeting-brief/meeting-recorder cron loops because those features aren't used; Postgres on host port 5433.)
+(Deliberate differences from the repo's root `docker-compose.yml`: pinned tag instead of `latest`+`pull_policy: always`; separate `pg-data`/`redis-data` volumes instead of one shared volume; no `worker` service because `QUEUE_BACKEND=internal`; no meeting-recorder cron loop because that feature is not used; Postgres on host port 5433.)
 
 - [ ] **Step 2: Create `deploy/klaim/env.template`** with exactly:
 
