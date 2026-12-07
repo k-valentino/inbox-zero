@@ -54,10 +54,12 @@ services:
       - inbox-zero-network
 
   web:
-    # Pinned to d9fed12 (one before upstream HEAD 1aab74d): the 1aab74d image ships a
-    # broken Sentry dependency chain (missing meriyah.mjs, upstream issue #3150) that
-    # 500s every request. No migration delta between the two. Re-pin when fixed upstream.
-    image: ghcr.io/elie222/inbox-zero:d9fed12
+    # Pinned to 2d05a4c, upstream main head on 2026-12-06 (no newer version tag:
+    # v2.30.0 is older than this). It passed a rehearsal on a copy of the live
+    # database on 2026-12-07 (all pending migrations applied, /api/health and
+    # /login 200). Previous pin: d9fed12, kept on the server for rollback; see
+    # docs/superpowers/plans/2026-12-07-klaim-upgrade-2d05a4c.md.
+    image: ghcr.io/elie222/inbox-zero:2d05a4c
     restart: always
     logging: *default-logging
     env_file:
@@ -71,7 +73,9 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/inboxzero?schema=public
       DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/inboxzero?schema=public
-      UPSTASH_REDIS_URL: http://serverless-redis-http:80
+      # Upstream renamed UPSTASH_REDIS_* to REDIS_HTTP_*. The token stays in .env
+      # under its legacy name UPSTASH_REDIS_TOKEN, which env.ts still falls back to.
+      REDIS_HTTP_URL: http://serverless-redis-http:80
       INTERNAL_API_URL: http://web:3000
     ports:
       - "127.0.0.1:3000:3000"
@@ -89,9 +93,13 @@ services:
       - web
     networks:
       - inbox-zero-network
+    # Loops follow upstream's docker-compose.yml at the pinned sha, minus
+    # meeting-recorder (not used), inbox-health and weekly summary (both only send
+    # through Resend, which is not configured here).
     command: >
       sh -c "
-        apk add --no-cache curl && {
+        apk add --no-cache curl &&
+        until curl -fs -o /dev/null http://web:3000/; do echo \"[cron] Waiting for web...\"; sleep 5; done && {
         (
           while true; do
             echo \"[cron] Processing scheduled actions...\"
@@ -104,6 +112,13 @@ services:
             echo \"[cron] Processing automation jobs...\"
             curl -s -X GET 'http://web:3000/api/cron/automation-jobs' -H \"Authorization: Bearer $${CRON_SECRET}\" || echo \"[cron] Warning: automation-jobs request failed\"
             sleep 900
+          done
+        ) &
+        (
+          while true; do
+            echo \"[cron] Recovering stalled bulk inbox actions...\"
+            curl -s -X GET 'http://web:3000/api/cron/bulk-inbox-action-recovery' -H \"Authorization: Bearer $${CRON_SECRET}\" || echo \"[cron] Warning: bulk-inbox-action-recovery request failed\"
+            sleep 600
           done
         ) &
         (
@@ -132,6 +147,16 @@ services:
             echo \"[cron] Renewing email watches...\"
             curl -s -X GET 'http://web:3000/api/watch/all' -H \"Authorization: Bearer $${CRON_SECRET}\" || echo \"[cron] Warning: watch request failed\"
             sleep 21600
+          done
+        ) &
+        (
+          sleep 300
+          while true; do
+            for job in reasoning-retention mobile-push-retention email-send-operation-retention draft-cleanup; do
+              echo \"[cron] Running $${job}...\"
+              curl -fsS -X GET \"http://web:3000/api/cron/$${job}\" -H \"Authorization: Bearer $${CRON_SECRET}\" || echo \"[cron] Warning: $${job} request failed\"
+            done
+            sleep 86400
           done
         ) &
         wait
