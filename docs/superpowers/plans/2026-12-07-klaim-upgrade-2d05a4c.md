@@ -88,52 +88,183 @@ mailbox tokens were already empty.
   database, restore the dump, start `d9fed12` on it (commands below).
 - Everything was then removed: containers, network, volumes, directory, env copy.
 
-## Upgrade procedure (as run)
+## Upgrade procedure
+
+Three scripts, each run whole with `ssh root@37.27.1.23 'bash -s' < script`
+(or pasted into a root shell on the server). Every one starts with
+`set -euo pipefail`, so it stops at the first failed command instead of
+carrying on.
+
+**1. Stage the new compose file** under its own name, from this repo:
 
 ```bash
-ssh root@37.27.1.23
+scp deploy/klaim/docker-compose.yml root@37.27.1.23:/opt/inbox-zero/docker-compose.yml.2d05a4c
+```
+
+**2. Upgrade.** It refuses to run twice (the backups and the dump must not
+exist yet, and the live file must still pin `d9fed12`), keeps the old files,
+pulls only web, stops web and cron, takes the rollback dump to a temporary
+name and publishes it only once `pg_dump` succeeded and the archive is
+non-empty and passes `gunzip -t`, then switches the compose file and starts the
+new version. The db, redis and serverless-redis-http container IDs are
+compared before and after.
+
+```bash
+set -euo pipefail
 cd /opt/inbox-zero
-# keep the old files
+OLD_IMAGE=ghcr.io/elie222/inbox-zero:d9fed12
+NEW_IMAGE=ghcr.io/elie222/inbox-zero:2d05a4c
+DUMP=backups/inboxzero-pre-upgrade-2026-12-07.sql.gz
+
+grep -q "image: $OLD_IMAGE" docker-compose.yml
+grep -q "image: $NEW_IMAGE" docker-compose.yml.2d05a4c
+test ! -e docker-compose.yml.d9fed12
+test ! -e .env.d9fed12
+test ! -e "$DUMP"
+
+KEEP_IDS=$(docker inspect -f '{{.Name}} {{.Id}}' inbox-zero-db-1 inbox-zero-redis-1 inbox-zero-serverless-redis-http-1)
+
 cp -p docker-compose.yml docker-compose.yml.d9fed12
 install -m 600 .env .env.d9fed12
-# from this repo: scp deploy/klaim/docker-compose.yml root@37.27.1.23:/opt/inbox-zero/docker-compose.yml
-docker compose config -q
-docker compose pull web            # only web: a bare pull would move postgres/redis/latest tags
+
+# Validate the new file against the real .env and pull only its web image.
+# A bare pull would also move postgres:16, redis:7 and the two latest tags.
+docker compose -f docker-compose.yml.2d05a4c config -q
+docker compose -f docker-compose.yml.2d05a4c pull web
+docker image inspect "$NEW_IMAGE" >/dev/null
+
+# Downtime starts here. Until the swap below, the live file is still the
+# d9fed12 one: if anything fails, `docker compose up -d web cron` restarts the
+# old version on an unchanged database.
 docker compose stop web cron
 umask 077
-docker exec inbox-zero-db-1 pg_dump -U postgres inboxzero | gzip > backups/inboxzero-pre-upgrade-2026-12-07.sql.gz
-gunzip -t backups/inboxzero-pre-upgrade-2026-12-07.sql.gz && test -s backups/inboxzero-pre-upgrade-2026-12-07.sql.gz
+docker exec inbox-zero-db-1 pg_dump -U postgres inboxzero | gzip > "$DUMP.tmp"
+test -s "$DUMP.tmp"
+gunzip -t "$DUMP.tmp"
+mv "$DUMP.tmp" "$DUMP"
+ls -l "$DUMP"
+
+install -m 644 docker-compose.yml.2d05a4c docker-compose.yml
+docker compose config -q
 docker compose up -d web cron
+
+test "$KEEP_IDS" = "$(docker inspect -f '{{.Name}} {{.Id}}' inbox-zero-db-1 inbox-zero-redis-1 inbox-zero-serverless-redis-http-1)"
+echo "UPGRADE STARTED: db, redis and serverless-redis-http not recreated"
 ```
+
+If the script stops before `docker compose stop`, nothing changed but the two
+backup files: once the live file is confirmed to still pin `d9fed12`, remove
+`docker-compose.yml.d9fed12` and `.env.d9fed12` and run it again. If it stops
+after that but before the swap, `docker compose up -d web cron` brings the old
+version back on an unchanged database. Once `up` ran, use the rollback below.
 
 The `d9fed12` image stays on the server for rollback. The pre-upgrade dump
 matches the nightly job's `*.sql.gz` prune, so it is deleted after 14 days;
 copy it elsewhere if it must be kept longer.
 
-## Rollback
-
-Only if the new version fails and the fix is not in the deploy bundle. The
-migrations ran when web started, so the database must go back to the
-pre-upgrade dump before the old image starts. **Do not** use the teardown at
-the end of the 2026-08-04 plan; it deletes the deployment.
+**3. Verify** (read-only apart from one pass of the cron endpoints, which is
+what the cron container itself does). Run it once web has had time to start,
+and again after 10 minutes for the stability check. The image prints only
+`/api/health`'s status before its migrations finish, so the script waits for
+the migration result in the log rather than trusting a 200.
 
 ```bash
-ssh root@37.27.1.23
+set -euo pipefail
 cd /opt/inbox-zero
+test "$(docker inspect -f '{{.Config.Image}}' inbox-zero-web-1)" = ghcr.io/elie222/inbox-zero:2d05a4c
+for i in $(seq 1 120); do
+  LOG=$(docker logs inbox-zero-web-1 2>&1)
+  if grep -qE 'Migration failed|Migration timeout|Continuing startup' <<<"$LOG"; then
+    echo "MIGRATIONS FAILED"; exit 1
+  fi
+  if grep -q 'Database migrations completed successfully' <<<"$LOG"; then break; fi
+  sleep 5
+done
+grep -q 'Database migrations completed successfully' <<<"$LOG"
+echo "web log error lines: $(grep -cE '"level":"error"|Error:' <<<"$LOG" || true)"
+test "$(docker exec inbox-zero-db-1 psql -U postgres -d inboxzero -At -c \
+  'select count(*) filter (where finished_at is not null and rolled_back_at is null) || chr(47) || count(*) from _prisma_migrations')" = 334/334
+for p in /api/health /login; do
+  test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "http://127.0.0.1:3000$p")" = 200
+done
+docker compose ps --format '{{.Name}} {{.Status}}'
+docker inspect -f '{{.Name}} restarts={{.RestartCount}} started={{.State.StartedAt}}' \
+  inbox-zero-web-1 inbox-zero-cron-1 inbox-zero-db-1 inbox-zero-redis-1 inbox-zero-serverless-redis-http-1
+test "$(docker inspect -f '{{.State.Health.Status}}' inbox-zero-db-1)" = healthy
+# Every endpoint the cron container calls, with the real secret, expanded
+# inside the container so it is never printed. Expect 200 everywhere.
+docker exec inbox-zero-cron-1 sh -c 'for p in cron/scheduled-actions cron/automation-jobs \
+  cron/bulk-inbox-action-recovery follow-up-reminders resend/digest/all meeting-briefs watch/all \
+  cron/reasoning-retention cron/mobile-push-retention cron/email-send-operation-retention cron/draft-cleanup; do
+  echo "/api/$p $(curl -s -o /dev/null -w "%{http_code}" --max-time 120 -H "Authorization: Bearer $CRON_SECRET" "http://web:3000/api/$p")"
+  done' | tee /dev/stderr | awk '$2 != 200 { bad = 1 } END { exit bad }'
+tailscale serve status
+systemctl is-active inbox-sync
+test "$(docker inspect -f '{{.State.Health.Status}}' email-rlm-postgres-1)" = healthy
+mountpoint /var/lib/klaim/emails
+test -s /etc/cron.d/inbox-zero-backup
+gunzip -t backups/inboxzero-pre-upgrade-2026-12-07.sql.gz
+echo VERIFY OK
+```
+
+From a machine outside the server, the Funnel check of the 2026-08-04 plan
+(Task 5 Steps 4 and 5), as a validation request only, never a fake
+notification:
+
+```bash
+PUB_IP=$(dig +short klaim-emails.tail4e09e.ts.net @8.8.8.8 | tail -1)
+curl -s -X POST -w ' %{http_code} %{content_type}\n' --resolve "klaim-emails.tail4e09e.ts.net:8443:$PUB_IP" \
+  "https://klaim-emails.tail4e09e.ts.net:8443/api/outlook/webhook?validationToken=reachability-test"
+# expect: reachability-test 200 text/plain
+curl -s -o /dev/null -w '%{http_code}\n' --resolve "klaim-emails.tail4e09e.ts.net:8443:$PUB_IP" \
+  "https://klaim-emails.tail4e09e.ts.net:8443/login"
+# expect: 404 (Tailscale, not the app)
+```
+
+## Rollback
+
+Only if the new version fails and the fix is not in the deploy bundle. **Do
+not** use the teardown at the end of the 2026-08-04 plan; it deletes the
+deployment. The script puts the old compose file and `.env` back, and restores
+the pre-upgrade dump only if the new version's migrations changed the
+database (more than the 231 rows `d9fed12` knows) and only after the dump
+passes its checks. It then starts web, waits for it to answer, and only then
+starts cron, because the `d9fed12` cron has no wait-for-web and would
+otherwise miss its first `watch/all` pass for 6 hours. Run the verify script
+above afterwards with `d9fed12` and `231/231` in place of `2d05a4c` and
+`334/334`, and with only the six endpoints the `d9fed12` cron calls.
+
+```bash
+set -euo pipefail
+cd /opt/inbox-zero
+DUMP=backups/inboxzero-pre-upgrade-2026-12-07.sql.gz
+grep -q 'image: ghcr.io/elie222/inbox-zero:d9fed12' docker-compose.yml.d9fed12
+test -s .env.d9fed12
+docker image inspect ghcr.io/elie222/inbox-zero:d9fed12 >/dev/null
+
 docker compose stop web cron
 cp -p docker-compose.yml.d9fed12 docker-compose.yml
 install -m 600 .env.d9fed12 .env
 docker compose config -q
-gunzip -t backups/inboxzero-pre-upgrade-2026-12-07.sql.gz
-docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
-  -c 'DROP DATABASE inboxzero WITH (FORCE)' -c 'CREATE DATABASE inboxzero'
-gunzip -c backups/inboxzero-pre-upgrade-2026-12-07.sql.gz \
-  | docker compose exec -T db psql -U postgres -d inboxzero -v ON_ERROR_STOP=1 -q -o /dev/null
-docker compose exec -T db psql -U postgres -d inboxzero -At \
-  -c 'select count(*) from _prisma_migrations'     # expect 231
-docker compose up -d web cron
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health   # 200
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/login        # 200
+
+APPLIED=$(docker compose exec -T db psql -U postgres -d inboxzero -At -c 'select count(*) from _prisma_migrations')
+if [ "$APPLIED" != 231 ]; then
+  test -s "$DUMP"
+  gunzip -t "$DUMP"
+  docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+    -c 'DROP DATABASE inboxzero WITH (FORCE)' -c 'CREATE DATABASE inboxzero'
+  gunzip -c "$DUMP" | docker compose exec -T db psql -U postgres -d inboxzero -v ON_ERROR_STOP=1 -q -o /dev/null
+  test "$(docker compose exec -T db psql -U postgres -d inboxzero -At -c 'select count(*) from _prisma_migrations')" = 231
+fi
+
+docker compose up -d web
+for i in $(seq 1 120); do
+  curl -fs -o /dev/null --max-time 10 http://127.0.0.1:3000/login && break
+  sleep 5
+done
+curl -fs -o /dev/null --max-time 10 http://127.0.0.1:3000/login
+docker compose up -d cron
+echo "ROLLED BACK to d9fed12"
 ```
 
 The db, redis and serverless-redis-http containers keep running throughout;
