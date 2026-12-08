@@ -77,8 +77,9 @@ provider.
 lose web search: `utils/ai/web-search.ts` only has search for OpenAI, Google
 and OpenRouter, and the economy role was Google. Both degrade cleanly (briefs
 are written from mail and calendar context, the panel says search is
-unavailable). No account has meeting briefs switched on today. Chat can now
-read uploaded images.
+unavailable). No account has meeting briefs switched on today. The owner
+accepted this loss before the switch was applied. Chat can now read uploaded
+images.
 
 **Limits.** DeepSeek documents a concurrency limit per account (2,500 for
 `deepseek-flash`, 429 above it) and no request or token rate limits
