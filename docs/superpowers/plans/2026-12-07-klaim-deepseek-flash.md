@@ -108,6 +108,11 @@ model-call errors in web's log, again after 10 minutes.
 Cron keeps the old values in its environment until it is next recreated; it
 only uses `CRON_SECRET`, so that is harmless.
 
+**Applied 2026-12-08 13:46 UTC.** The new web container answered
+`/api/health` after 141 s. All checks above passed then, and again 10 minutes
+later: web on the new settings with no restarts, and the other four
+containers, the Tailscale setup and the neighbours unchanged.
+
 ## Rollback
 
 ```bash
