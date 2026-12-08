@@ -54,10 +54,14 @@ forgiving.
 | T1b | Same tool with the literal `{"type":"boolean","enum":[true]}` | pass, valid call |
 | T2 | Multi-step tool round trip, thinking on (generate and stream) | pass: step 1 reasoned, request 2 carried `reasoning_content` back, final answer |
 | T3 | Chat turn 2 with earlier reasoning pruned, tools attached (as `api/chat` sends) | pass on flash and on v4-pro |
-| T4 | Named `tool_choice` (meeting briefs without search tools) | pass, briefing finalized |
+| T4 | Named `tool_choice` (meeting briefs without search tools), thinking on | accepted every time (DeepSeek's docs say 400; not reproduced); 7 of 8 runs called `finalizeBriefing`, one ended without it and without an error, where the app writes its fallback brief from the guest list |
 | T5 | `toolChoice: "none"` with tools attached | pass |
 | I1, I3–I5 | Image in a chat message (`image_url`): PNG, JPEG, WebP, GIF, each a different colour | pass: red, blue, green, yellow; v4-pro, chat's old model, answered "Unknown" for the PNG |
-| E | `/models`, `/user/balance` | `deepseek-flash`, `deepseek-v4-pro`; 77.97 USD topped up |
+| E | `/models`, `/user/balance` | `deepseek-flash`, `deepseek-v4-pro`; 77.71 USD topped up on 2026-12-08 14:00 UTC, after all probes |
+
+`GOOGLE_API_KEY` is only read by `model.ts` (Gemini roles) and
+`web-search.ts`; the other Google code at `2d05a4c` is Google Calendar. With no
+Google role, nothing calls Gemini.
 
 PDFs, DOCX and other attachments never reach a model as files: the app
 extracts their text first (`utils/drive/document-extraction.ts`). There are no
