@@ -1,8 +1,9 @@
-# klaim-emails: every AI role on DeepSeek `deepseek-flash` (2026-12-07)
+# klaim-emails: every AI role on DeepSeek `deepseek-flash` (2026-12-07/08)
 
-Follow-up to `2026-12-07-klaim-upgrade-2d05a4c.md`, same day, same image
-(`ghcr.io/elie222/inbox-zero:2d05a4c`). A configuration change only: three
-lines in `/opt/inbox-zero/.env`, then web recreated alone.
+Follow-up to `2026-12-07-klaim-upgrade-2d05a4c.md`, same image
+(`ghcr.io/elie222/inbox-zero:2d05a4c`). Probed 2026-12-07, applied
+2026-12-08. A configuration change only: three lines in
+`/opt/inbox-zero/.env`, then web recreated alone.
 
 ## What changed
 
@@ -91,7 +92,7 @@ read 2026-12-07); the API sent no rate-limit headers.
 As in the upgrade note, `--no-deps` keeps db, redis, serverless-redis-http
 (and here cron) out of the operation.
 
-1. Only while `.env.pre-deepseek-2026-12-07` does not exist and `.env` still has the three old role lines from the table: `install -m 600 .env .env.pre-deepseek-2026-12-07` (a new name; `.env.d9fed12` is the upgrade's and stays as is). Never re-run this step after the edit: it would save the new settings as their own rollback.
+1. Only while `.env.pre-deepseek-2026-12-08` does not exist and `.env` still has the three old role lines from the table: `install -m 600 .env .env.pre-deepseek-2026-12-08` (a new name; `.env.d9fed12` is the upgrade's and stays as is). Never re-run this step after the edit: it would save the new settings as their own rollback.
 2. Replace only the `DEFAULT_LLMS`, `ECONOMY_LLMS` and `CHAT_LLMS` lines; check that nothing else in `.env` differs from the backup and that it is still mode 600.
 3. `docker compose config -q`, then `docker compose up -d --no-deps web`.
 4. A new web container must answer `/api/health` within 3 minutes of the `up` (it takes about 2 to start), otherwise roll back at once.
@@ -110,7 +111,7 @@ only uses `CRON_SECRET`, so that is harmless.
 ## Rollback
 
 ```bash
-install -m 600 /opt/inbox-zero/.env.pre-deepseek-2026-12-07 /opt/inbox-zero/.env
+install -m 600 /opt/inbox-zero/.env.pre-deepseek-2026-12-08 /opt/inbox-zero/.env
 cd /opt/inbox-zero && docker compose up -d --no-deps web
 ```
 
